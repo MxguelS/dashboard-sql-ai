@@ -1,21 +1,12 @@
-# Virtual environment
-venv/
 
-# Python cache
+venv/
 __pycache__/
 */__pycache__/
-
-# Compiled Python files
 *.pyc
-
-# Environment variables
 .env
-
-# VSCode
 .vscode/
-
-# Logs
 *.log
-
-# Python version
 .python-version
+.DS_Store
+.offline
+
