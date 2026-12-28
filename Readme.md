@@ -1,112 +1,160 @@
-# C.B.D.R-Q.A (dashboard-sql-ai)
+# C.B.D.R—Q.A · dashboard-sql-ai
 
-> **C**onsultas **B**asadas en **D**atos con **R**espuestas **A**utomáticas
+**Servidor MCP de solo lectura para MySQL, con dashboard de gráficas y reportes.**
 
-Chatbot que convierte preguntas en lenguaje natural a consultas SQL usando modelos locales de LM Studio. Escribe lo que necesitas saber y obtén resultados directamente desde tu base de datos MySQL.
+Antes esto era un chat con un modelo local que generaba SQL. Ahora es un
+**portero**: cualquier IA (Claude Desktop, Cursor, agentes) accede a tu
+base de datos solo mediante herramientas MCP con permisos acotados. La IA
+nunca ve credenciales, nunca conecta directo a MySQL y nunca ejecuta nada
+que el servidor no valide. Pero no solo lee: también **crea gráficas y
+reportes** y los deja fijados en el dashboard.
 
-![Python](https://img.shields.io/badge/Python-3.9+-blue)
-![Streamlit](https://img.shields.io/badge/Streamlit-1.28+-red)
-![MySQL](https://img.shields.io/badge/MySQL-8.0+-orange)
-![LM Studio](https://img.shields.io/badge/LM%20Studio-Local-purple)
+```text
+Cliente IA (Claude/Cursor)
+        │  MCP por stdio
+        ▼
+Servidor MCP (mcp_server.py)
+  ├─ herramientas de datos ──► validador SQL ──► MySQL (solo lectura)
+  ├─ herramientas de creación ──► almacén local SQLite
+  └─ gráficas: una especificación → interactiva + PNG
+        ▲
+Dashboard Streamlit (app.py): Galería · Permisos · Auditoría
+```
 
----
+## Herramientas MCP
 
-## 🎯 ¿Qué hace?
+| Herramienta | Qué hace |
+|---|---|
+| `list_tables` | Tablas que la política permite ver |
+| `describe_table` | Columnas visibles y relaciones (sensibles enmascaradas) |
+| `query_readonly` | Ejecuta un `SELECT` validado; devuelve filas + `query_id` |
+| `explain_query` | Plan de ejecución sin ejecutar |
+| `create_chart` | Gráfica `bar`/`line`/`pie`/`kpi` desde un `query_id`; devuelve PNG base64 |
+| `create_report` | Reporte con secciones `text`/`chart`/`table` referenciadas |
+| `pin_to_dashboard` | Fija una gráfica o reporte como widget |
+| `list_reports` / `get_report` | Retomar reportes anteriores |
 
-1. Recibe una pregunta en español (*"Muéstrame los clientes que más compraron"*)
-2. Extrae automáticamente el esquema de tu base de datos
-3. Usa un modelo de LM Studio (Qwen/OneSQL) para generar SQL
-4. Ejecuta la consulta de forma segura
-5. Muestra los resultados en una tabla interactiva
+Regla de oro: la IA no puede inyectar datos en una gráfica o reporte; solo
+trabaja sobre `query_id` que el servidor ejecutó y validó. Cada cifra es
+trazable a su SQL y su hora de ejecución.
 
-**Todo corre localmente** — sin enviar datos a APIs externas.
+## Seguridad
 
----
+- **Solo lectura**: una sentencia `SELECT` (CTEs incluidas) validada con
+  parser real (sqlglot), no por palabras clave.
+- Bloqueados: escrituras, `SELECT *`, `INTO OUTFILE`, `LOAD_FILE`, `SLEEP`
+  y funciones peligrosas, saltos a otras bases de datos.
+- **Política** (`policy.toml`): tablas permitidas/denegadas, columnas
+  sensibles enmascaradas por patrón (`*password*`, `*token*`, `*hash*`…),
+  tope de filas con `LIMIT` forzado y timeout de consulta.
+- **Auditoría**: todo intento, permitido o bloqueado, queda registrado y
+  visible en el dashboard.
+- Recomendado: usuario MySQL con grants `SELECT` mínimos como última capa.
 
-## 🚀 Inicio rápido
+## Instalación
 
-### Requisitos
-
-- Python 3.9+
-- MySQL Server
-- [LM Studio](https://lmstudio.ai/) con un modelo descargado (ej: Qwen2.5-Coder-7B)
-
-### Instalación
+Requiere Python 3.11+.
 
 ```bash
 git clone https://github.com/MxguelS/dashboard-sql-ai.git
-cd cbdr-qa
+cd dashboard-sql-ai
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env          # completa tus credenciales locales
+cp policy.example.toml policy.toml
 ```
 
-### Configuración
+## Probar sin MySQL (demo)
 
-1. Abre `modules/config.py` y completa:
-```python
-LM_STUDIO_API_URL = "El host local que te da LM"
-LM_STUDIO_MODEL   = "Qwen2.5-Coder-7B-Instruct" #Modelo que utilice yo
+```bash
+python scripts/seed_demo.py   # puebla el almacén con datos de ejemplo
+streamlit run app.py          # dashboard en http://localhost:8501
 ```
 
-2. En LM Studio: carga el modelo y activa el servidor local (Settings → Enable Local Inference Server)
+## Probar con MySQL de ejemplo (Docker)
 
-3. Ejecuta la app:
+```bash
+docker compose -f demo/docker-compose.yml up -d
+```
+
+Levanta MySQL en el puerto `3307` con una tienda de ejemplo (incluye una
+tabla `usuarios` con `password_hash` para comprobar el bloqueo). En tu
+`.env`: `MYSQL_PORT=3307`, `MYSQL_USER=dashboard_readonly`,
+`MYSQL_PASSWORD=demo_readonly_only_local`, `MYSQL_DATABASE=tienda`.
+
+## Conectar tu cliente MCP
+
+El servidor corre local por stdio; el cliente lo lanza como subproceso.
+Ejemplo para Claude Desktop / Cursor (`mcpServers`):
+
+```json
+{
+  "mcpServers": {
+    "dashboard-sql-ai": {
+      "command": "/ruta/a/dashboard-sql-ai/.venv/bin/python",
+      "args": ["/ruta/a/dashboard-sql-ai/mcp_server.py"],
+      "env": {
+        "MYSQL_HOST": "127.0.0.1",
+        "MYSQL_PORT": "3307",
+        "MYSQL_USER": "dashboard_readonly",
+        "MYSQL_PASSWORD": "demo_readonly_only_local",
+        "MYSQL_DATABASE": "tienda",
+        "DASHBOARD_STORE_PATH": "/ruta/a/dashboard-sql-ai/data/dashboard.db",
+        "DASHBOARD_POLICY_PATH": "/ruta/a/dashboard-sql-ai/policy.toml"
+      }
+    }
+  }
+}
+```
+
+Luego pídele a la IA algo como: *«hazme un reporte de ventas por mes con
+una gráfica de barras y déjalo fijado en el dashboard»*.
+
+## Dashboard
+
 ```bash
 streamlit run app.py
 ```
-## 📸 Preview
 
-![App Screenshot](assets/demo.png)
+Tres páginas: **Galería** (KPIs, gráficas interactivas con exportar PNG y
+reportes fijados; el detalle de cada reporte se abre ahí mismo),
+**Permisos** (política activa) y **Auditoría** (permitidos y bloqueados).
+Estilo shadcn clásico oscuro zinc con rojo señal como firma.
 
-### Uso
+## Tests
 
-1. Conecta tu base de datos MySQL (host, usuario, contraseña)
-2. Conecta LM Studio (botón "Probar conexión")
-3. Empieza a preguntar
-
----
-
-## 🔒 Seguridad
-
-- Por defecto solo permite consultas `SELECT`
-- Bloquea palabras peligrosas (`DROP`, `TRUNCATE`, `EXEC`)
-- Puedes habilitar `INSERT` o `ALTER` manualmente desde la interfaz
-
----
-
-## 📁 Estructura
-
-```
-dashboard-sql-ai/
-├── app.py                 # Punto de entrada
-├── modules/
-│   ├── database.py        # Conexión MySQL
-│   ├── lm_estudio.py      # Generación de SQL con IA
-│   ├── esquema_extraccion.py  # Extrae estructura de la DB
-│   ├── sql_validator.py   # Seguridad
-│   └── config.py          # Configuración
-└── ui/
-    ├── barra_lateral.py   # Panel de conexiones
-    └── main_panel.py      # Chat principal
+```bash
+pip install -e ".[dev]"
+pytest -q
+ruff check .
 ```
 
----
+## Estructura
 
-## 🛠️ Tecnologías
+```text
+mcp_server.py            Servidor MCP (stdio)
+app.py                   Dashboard Streamlit
+modules/
+  config.py              Configuración por entorno
+  policy.py              Política de acceso
+  sql_validator.py       Validación SQL con parser
+  database.py            Adaptador MySQL de solo lectura
+  esquema_extraccion.py  Esquema visible filtrado por política
+  service.py             Lógica de las herramientas
+  store.py               Almacén SQLite (queries/gráficas/reportes/auditoría)
+  charts.py              Especificación → interactiva + PNG
+ui/                      Galería · Permisos · Auditoría
+scripts/seed_demo.py     Datos demo sin MySQL
+demo/                    MySQL de ejemplo en Docker
+tests/                   Validador, política, servicio y creación
+```
 
-- **Frontend**: Streamlit
-- **Backend**: Python
-- **Base de datos**: MySQL
-- **IA Local**: LM Studio + Qwen
+## Límites de la v1
 
----
+Solo MySQL, solo lectura, transporte local stdio. Fuera por ahora:
+escritura con aprobación humana, transporte remoto HTTP, otros motores
+(PostgreSQL/SQLite), reportes programados y exportar PDF.
 
-
-## 📄 Licencia
+## Licencia
 
 MIT
-
----
-
-##  Support
-
-If you like this project, consider giving it a star :)
