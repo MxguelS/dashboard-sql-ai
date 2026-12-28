@@ -1,0 +1,17 @@
+# Copia a policy.toml y ajusta. Sin archivo se usa una política
+# conservadora: todas las tablas salvo columnas sensibles por patrón.
+[policy]
+# Vacío = todas las tablas salvo las denegadas. Acepta comodines.
+allowed_tables = ["clientes", "productos", "pedidos", "pedido_items"]
+denied_tables = ["usuarios", "*_backup"]
+# Patrones de columnas que la IA nunca ve ni puede consultar.
+masked_column_patterns = [
+    "*password*",
+    "*token*",
+    "*secret*",
+    "*hash*",
+    "*api_key*",
+    "*credit_card*",
+]
+max_rows = 500
+query_timeout_seconds = 10
