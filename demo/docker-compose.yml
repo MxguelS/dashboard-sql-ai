@@ -1,0 +1,19 @@
+# MySQL de ejemplo con datos de tienda para probar sin riesgo.
+# Uso: docker compose -f demo/docker-compose.yml up -d
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: demo_root_only_local
+      MYSQL_DATABASE: tienda
+      MYSQL_USER: dashboard_readonly
+      MYSQL_PASSWORD: demo_readonly_only_local
+    ports:
+      - "3307:3306"
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
