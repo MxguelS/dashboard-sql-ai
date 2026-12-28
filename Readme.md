@@ -9,17 +9,23 @@ nunca ve credenciales, nunca conecta directo a MySQL y nunca ejecuta nada
 que el servidor no valide. Pero no solo lee: también **crea gráficas y
 reportes** y los deja fijados en el dashboard.
 
-```text
-Cliente IA (Claude/Cursor)
-        │  MCP por stdio
-        ▼
-Servidor MCP (mcp_server.py)
-  ├─ herramientas de datos ──► validador SQL ──► MySQL (solo lectura)
-  ├─ herramientas de creación ──► almacén local SQLite
-  └─ gráficas: una especificación → interactiva + PNG
-        ▲
-Dashboard Streamlit (app.py): Galería · Permisos · Auditoría
-```
+## Arquitectura
+
+![Arquitectura de dashboard-sql-ai](assets/arquitectura.svg)
+
+La IA solo habla con el servidor MCP por stdio; el servidor valida cada
+consulta contra la política, lee MySQL en solo lectura y guarda consultas,
+gráficas, reportes y auditoría en un almacén SQLite local que el dashboard
+Streamlit presenta.
+
+## Tecnologías
+
+| Capa | Tecnologías |
+|---|---|
+| Núcleo | ![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python&logoColor=white) ![MCP](https://img.shields.io/badge/MCP-stdio-000000?style=flat-square&logo=modelcontextprotocol&logoColor=white) ![sqlglot](https://img.shields.io/badge/sqlglot-parser_SQL-18181B?style=flat-square) |
+| Datos | ![MySQL](https://img.shields.io/badge/MySQL-solo_lectura-4479A1?style=flat-square&logo=mysql&logoColor=white) ![SQLite](https://img.shields.io/badge/SQLite-almacén_local-003B57?style=flat-square&logo=sqlite&logoColor=white) ![pandas](https://img.shields.io/badge/pandas-150458?style=flat-square&logo=pandas&logoColor=white) |
+| Dashboard | ![Streamlit](https://img.shields.io/badge/Streamlit-FF4B4B?style=flat-square&logo=streamlit&logoColor=white) ![Plotly](https://img.shields.io/badge/Plotly-interactivas-3F4F75?style=flat-square&logo=plotly&logoColor=white) ![Matplotlib](https://img.shields.io/badge/Matplotlib-PNG-11557C?style=flat-square) |
+| Calidad y demo | ![pytest](https://img.shields.io/badge/pytest-0A9EDC?style=flat-square&logo=pytest&logoColor=white) ![Ruff](https://img.shields.io/badge/Ruff-D7FF64?style=flat-square&logo=ruff&logoColor=black) ![Docker](https://img.shields.io/badge/Docker-demo-2496ED?style=flat-square&logo=docker&logoColor=white) |
 
 ## Herramientas MCP
 
@@ -144,6 +150,7 @@ modules/
   store.py               Almacén SQLite (queries/gráficas/reportes/auditoría)
   charts.py              Especificación → interactiva + PNG
 ui/                      Galería · Permisos · Auditoría
+assets/                  Diagrama de arquitectura del README
 scripts/seed_demo.py     Datos demo sin MySQL
 demo/                    MySQL de ejemplo en Docker
 tests/                   Validador, política, servicio y creación
