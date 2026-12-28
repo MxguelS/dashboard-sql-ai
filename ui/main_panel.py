@@ -1,171 +1,164 @@
-"""
-Panel principal de C.B.D.R-Q.A — chat y pipeline de consultas.
+"""Páginas del dashboard: Galería, Permisos y Auditoría.
+
+El detalle de un reporte se abre desde Galería (expander), no es una
+página aparte. Sin página de identidad: eso era solo del mockup.
 """
 
-import traceback
-from datetime import datetime
+from __future__ import annotations
 
+import base64
+
+import pandas as pd
 import streamlit as st
 
-from modules.config import logger
-from modules.database import execute_sql_query
-from modules.esquema_extraccion import get_schema_as_create_statements
-from modules.lm_estudio import generate_sql_fallback, generate_sql_with_onesql
-from modules.sql_validator import is_sql_safe
+from modules import charts
 
 
-# ── Pipeline ──────────────────────────────────────────────────────────────────
+def _badge(text: str, kind: str = "") -> str:
+    return f'<span class="badge {kind}">{text}</span>'
 
-def process_user_query(user_question: str) -> dict:
-    """
-    Ejecuta el pipeline completo:
-    esquema → generación SQL → validación → ejecución.
-    Retorna un dict con success, message, sql y df.
-    """
-    if not st.session_state.get("mysql_connected") or not st.session_state.get("lm_studio_connected"):
-        return {
-            "success": False,
-            "message": "Conecta MySQL y el modelo AI desde el panel lateral antes de consultar.",
-            "sql": None,
-            "df": None,
-        }
 
-    try:
-        # 1. Esquema
-        schema = get_schema_as_create_statements(
-            st.session_state.mysql_host,
-            st.session_state.mysql_user,
-            st.session_state.mysql_password,
-            st.session_state.mysql_database,
+def _render_chart(store, chart: dict, context: str = "galeria") -> None:
+    query = store.get_query(chart["query_id"])
+    if query is None:
+        st.warning("La consulta de origen ya no existe.")
+        return
+    st.plotly_chart(
+        charts.plotly_figure(chart["spec"], query["rows"]),
+        use_container_width=True,
+        key=f"plot-{context}-{chart['id']}",
+    )
+    col_sql, col_png = st.columns([3, 1])
+    with col_sql, st.expander(f"SQL · {chart['query_id']}"):
+        st.code(query["sql"], language="sql")
+        st.caption(f"Ejecutada: {query['created_at']} · {query['row_count']} filas")
+    with col_png:
+        png = base64.b64decode(charts.png_base64(chart["spec"], query["rows"]))
+        st.download_button(
+            "Exportar PNG", png, file_name=f"{chart['id']}.png",
+            mime="image/png", key=f"png-{context}-{chart['id']}",
         )
 
-        # 2. Generación SQL (OneSQL con fallback)
-        allowed_verbs = {"SELECT"}
-        if st.session_state.get("allow_insert"):
-            allowed_verbs.add("INSERT")
-        if st.session_state.get("allow_alter"):
-            allowed_verbs.add("ALTER")
 
-        ok, sql, err = generate_sql_with_onesql(user_question, schema, allowed_verbs)
-        if not ok:
-            logger.warning("El asistente falló, usando fallback.")
-            ok, sql, err = generate_sql_fallback(user_question, schema, allowed_verbs)
+def _render_report(store, report: dict) -> None:
+    st.markdown(f"#### {report['title']}")
+    st.caption(f"{report['id']} · actualizado {report['updated_at']}")
+    for section in report["sections"]:
+        if section["kind"] == "text":
+            st.markdown(section["body"])
+        elif section["kind"] == "chart":
+            chart = store.get_chart(section["chart_id"])
+            if chart:
+                _render_chart(store, chart, context=report["id"])
+        elif section["kind"] == "table":
+            query = store.get_query(section["query_id"])
+            if query:
+                st.dataframe(pd.DataFrame(query["rows"]), use_container_width=True,
+                             hide_index=True)
+                with st.expander(f"SQL · {query['id']}"):
+                    st.code(query["sql"], language="sql")
 
-        if not ok or not sql:
-            return {"success": False, "message": err or "No se pudo generar una consulta válida.", "sql": sql, "df": None}
 
-        # 3. Validación de seguridad
-        safe, result = is_sql_safe(sql, allowed_statements=allowed_verbs)
-        if not safe:
-            return {"success": False, "message": f"Consulta bloqueada por seguridad: {result}", "sql": sql, "df": None}
+def page_galeria(settings, store) -> None:
+    st.title("Galería")
+    st.caption("Lo que la IA ha creado con permisos y dejado fijado aquí.")
+    pinned_charts = store.list_charts(pinned_only=True)
+    pinned_reports = store.list_reports(pinned_only=True)
+    all_reports = store.list_reports()
 
-        validated_sql = result
+    col1, col2, col3 = st.columns(3)
+    col1.metric("Gráficas fijadas", len(pinned_charts))
+    col2.metric("Reportes fijados", len(pinned_reports))
+    col3.metric("Reportes totales", len(all_reports))
 
-        # 4. Ejecución
-        ok, df, exec_msg = execute_sql_query(
-            validated_sql,
-            st.session_state.mysql_host,
-            st.session_state.mysql_user,
-            st.session_state.mysql_password,
-            st.session_state.mysql_database,
+    if not pinned_charts and not pinned_reports:
+        st.info(
+            "Todavía no hay nada fijado. Pídele a tu cliente MCP que cree "
+            "una gráfica o reporte y lo fije con pin_to_dashboard, o corre "
+            "el demo: `python scripts/seed_demo.py`."
         )
 
-        if not ok:
-            return {"success": False, "message": exec_msg, "sql": validated_sql, "df": None}
+    for chart in pinned_charts:
+        with st.container(border=True):
+            st.markdown(_badge(chart["id"]), unsafe_allow_html=True)
+            _render_chart(store, chart)
 
-        return {
-            "success": True,
-            "message": exec_msg,
-            "sql": validated_sql,
-            "df": df,
-        }
+    for report in pinned_reports:
+        with st.container(border=True):
+            _render_report(store, report)
 
-    except Exception as e:
-        logger.error(traceback.format_exc())
-        return {"success": False, "message": f"Error inesperado: {e}", "sql": None, "df": None}
-
-
-# ── Componentes UI ────────────────────────────────────────────────────────────
-
-def _show_assistant_message(msg: dict) -> None:
-    """Renderiza un mensaje del asistente desde el historial."""
-    with st.chat_message("assistant", avatar="🤖"):
-        if msg.get("error"):
-            st.error(msg["content"])
-        else:
-            st.markdown(msg["content"])
-
-        if msg.get("sql"):
-            with st.expander("Ver SQL generado"):
-                st.code(msg["sql"], language="sql")
-
-        if msg.get("df") is not None:
-            st.dataframe(msg["df"], use_container_width=True, hide_index=True)
-
-        if msg.get("time"):
-            st.caption(msg["time"])
+    others = [r for r in all_reports if not r["pinned"]]
+    if others:
+        st.subheader("Reportes sin fijar")
+        for report in others:
+            with st.expander(f"{report['title']} · {report['updated_at']}"):
+                _render_report(store, report)
 
 
-# ── Panel principal ───────────────────────────────────────────────────────────
+def page_permisos(settings, store) -> None:
+    st.title("Permisos")
+    st.caption("La política activa que el servidor MCP impone a la IA.")
+    policy = settings.policy
+    col1, col2 = st.columns(2)
+    col1.metric("Tope de filas", policy.max_rows)
+    col2.metric("Timeout de consulta", f"{policy.query_timeout_seconds}s")
 
-def render_main_panel() -> None:
+    st.subheader("Tablas")
+    if policy.allowed_tables:
+        st.markdown("Permitidas: " + " ".join(
+            _badge(t, "badge-ok") for t in policy.allowed_tables), unsafe_allow_html=True)
+    else:
+        st.markdown("Permitidas: " + _badge("todas salvo denegadas", "badge-ok"),
+                    unsafe_allow_html=True)
+    if policy.denied_tables:
+        st.markdown("Denegadas: " + " ".join(
+            _badge(t, "badge-blocked") for t in policy.denied_tables),
+            unsafe_allow_html=True)
 
-    st.title("C.B.D.R — Q.A")
-    st.caption("Escribe en lenguaje natural lo que necesitas saber de tu base de datos.")
-    st.divider()
+    st.subheader("Columnas enmascaradas")
+    st.markdown(" ".join(_badge(p, "badge-masked")
+                         for p in policy.masked_column_patterns),
+                unsafe_allow_html=True)
+    st.caption(
+        "Patrones: password_hash, api_token y similares quedan fuera del "
+        "esquema y de cualquier consulta. SELECT * también está bloqueado."
+    )
+    st.subheader("Reglas fijas de la v1")
+    st.markdown(
+        "- Solo lectura: una sentencia `SELECT` validada con parser.\n"
+        "- Sin `INTO OUTFILE`, `LOAD_FILE`, `SLEEP` ni funciones peligrosas.\n"
+        "- `LIMIT` forzado y sin saltos a otras bases de datos.\n"
+        "- La IA nunca ve credenciales ni conecta directo a MySQL."
+    )
 
-    # Historial de mensajes
-    for msg in st.session_state.messages:
-        if msg["role"] == "usuario":
-            with st.chat_message("usuario", avatar="👤"):
-                st.markdown(msg["content"])
-                if msg.get("time"):
-                    st.caption(msg["time"])
-        else:
-            _show_assistant_message(msg)
 
-    # Input
-    if prompt := st.chat_input("Ej: ¿Cuáles son los 5 productos más vendidos?"):
+def page_auditoria(settings, store) -> None:
+    st.title("Auditoría")
+    st.caption("Todo lo que la IA pidió: permitido y bloqueado.")
+    filtro = st.radio(
+        "Filtro", ("Todo", "Permitido", "Bloqueado"), horizontal=True,
+        label_visibility="collapsed",
+    )
+    status = {"Todo": None, "Permitido": "ok", "Bloqueado": "blocked"}[filtro]
+    entries = store.list_audit(status=status)
+    if not entries:
+        st.info("Sin registros todavía.")
+        return
+    for entry in entries:
+        kind = "badge-ok" if entry["status"] == "ok" else "badge-blocked"
+        label = "permitido" if entry["status"] == "ok" else "bloqueado"
+        st.markdown(
+            f"{_badge(label, kind)} `{entry['tool']}` · {entry['created_at']}",
+            unsafe_allow_html=True,
+        )
+        st.caption(entry["detail"])
+        st.divider()
 
-        now = datetime.now().strftime("%I:%M %p")
 
-        # Mensaje del usuario
-        st.session_state.messages.append({"role": "usuario", "content": prompt, "time": now})
-        with st.chat_message("usuario", avatar="👤"):
-            st.markdown(prompt)
-            st.caption(now)
-
-        # Respuesta del asistente
-        with st.chat_message("assistant", avatar="🤖"):
-            with st.status("Generando consulta SQL...", expanded=True) as status:
-                result = process_user_query(prompt)
-                label  = "Consulta completada" if result["success"] else "Hubo un problema"
-                state  = "complete"             if result["success"] else "error"
-                status.update(label=label, state=state, expanded=False)
-
-            if result["success"]:
-                st.markdown(result["message"])
-                if result["sql"]:
-                    with st.expander("Ver SQL generado"):
-                        st.code(result["sql"], language="sql")
-                if result["df"] is not None:
-                    st.dataframe(result["df"], use_container_width=True, hide_index=True)
-            else:
-                st.error(result["message"])
-                if result["sql"]:
-                    with st.expander("Ver SQL fallido"):
-                        st.code(result["sql"], language="sql")
-
-            st.caption(now)
-
-        # Guardar en historial
-        st.session_state.messages.append({
-            "role":    "assistant",
-            "content": result["message"],
-            "sql":     result["sql"],
-            "df":      result["df"],
-            "error":   not result["success"],
-            "time":    now,
-        })
-        st.session_state.total_queries += 1
-        st.rerun()
+def render_main_panel(page: str, settings, store) -> None:
+    if page == "Permisos":
+        page_permisos(settings, store)
+    elif page == "Auditoría":
+        page_auditoria(settings, store)
+    else:
+        page_galeria(settings, store)
